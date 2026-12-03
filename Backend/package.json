@@ -1,0 +1,14 @@
+{
+  "name": "donaura-email-service",
+  "version": "1.0.0",
+  "description": "Email service for DONAURA using Nodemailer",
+  "main": "utils/send_email.js",
+  "scripts": {
+    "install-deps": "npm install"
+  },
+  "dependencies": {
+    "nodemailer": "^6.9.7"
+  },
+  "author": "DONAURA Team",
+  "license": "MIT"
+}

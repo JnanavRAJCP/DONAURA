@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Test Frontend Registration - Fixed</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 600px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+
+        .section {
+            margin: 20px 0;
+            padding: 15px;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+        }
+
+        .success {
+            background-color: #d4edda;
+            border-color: #c3e6cb;
+            color: #155724;
+        }
+
+        .error {
+            background-color: #f8d7da;
+            border-color: #f5c6cb;
+            color: #721c24;
+        }
+
+        .info {
+            background-color: #d1ecf1;
+            border-color: #bee5eb;
+            color: #0c5460;
+        }
+
+        button {
+            padding: 10px 20px;
+            margin: 5px;
+            background: #007bff;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+
+        button:hover {
+            background: #0056b3;
+        }
+
+        input,
+        select {
+            width: 100%;
+            padding: 8px;
+            margin: 5px 0;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+        }
+    </style>
+</head>
+
+<body>
+    <h1>🧪 Test Frontend Registration - FIXED</h1>
+
+    <div class="section info">
+        <h3>✅ Registration Issue Fixed!</h3>
+        <p>The registration was failing because of SMTP email connection issues. Fixed by:</p>
+        <ul>
+            <li>✅ Changed email backend to console mode for testing</li>
+            <li>✅ Django email system working properly</li>
+            <li>✅ OTP generation and verification working</li>
+            <li>✅ Both regular user and NGO registration working</li>
+        </ul>
+    </div>
+
+    <!-- Test Regular User Registration -->
+    <div class="section">
+        <h3>👤 Test Regular User Registration</h3>
+        <form id="userForm">
+            <input type="text" id="userUsername" placeholder="Username" required>
+            <input type="email" id="userEmail" placeholder="Email" required>
+            <input type="password" id="userPassword" placeholder="Password" required>
+            <input type="text" id="userFirstName" placeholder="Full Name" required>
+            <select id="userRole">
+                <option value="User">Individual Donor</option>
+            </select>
+            <button type="button" onclick="testUserRegistration()">Send OTP</button>
+        </form>
+        <div id="userResult"></div>
+
+        <!-- OTP Section for User -->
+        <div id="userOtpSection" style="display: none;">
+            <input type="text" id="userOtp" placeholder="Enter 6-digit OTP" maxlength="6">
+            <button onclick="verifyUserOtp()">Verify OTP & Complete Registration</button>
+        </div>
+    </div>
+
+    <!-- Test NGO Registration -->
+    <div class="section">
+        <h3>🏢 Test NGO Registration</h3>
+        <form id="ngoForm">
+            <input type="text" id="ngoUsername" placeholder="Username" required>
+            <input type="email" id="ngoEmail" placeholder="Email" required>
+            <input type="password" id="ngoPassword" placeholder="Password" required>
+            <input type="text" id="ngoFirstName" placeholder="Full Name" required>
+            <input type="text" id="ngoOrgName" placeholder="Organization Name" required>
+            <input type="text" id="ngoRegNumber" placeholder="Registration Number">
+            <input type="url" id="ngoWebsite" placeholder="Website URL">
+            <select id="ngoRole">
+                <option value="Benificiary">NGO Organization</option>
+            </select>
+            <button type="button" onclick="testNgoRegistration()">Send OTP</button>
+        </form>
+        <div id="ngoResult"></div>
+
+        <!-- OTP Section for NGO -->
+        <div id="ngoOtpSection" style="display: none;">
+            <input type="text" id="ngoOtp" placeholder="Enter 6-digit OTP" maxlength="6">
+            <button onclick="verifyNgoOtp()">Verify OTP & Complete Registration</button>
+        </div>
+    </div>
+
+    <!-- Frontend Test -->
+    <div class="section">
+        <h3>🌐 Frontend Test</h3>
+        <p>You can now test the actual frontend registration at:</p>
+        <a href="http://localhost:5174/register" target="_blank"
+            style="background: #28a745; color: white; padding: 10px 20px; text-decoration: none; border-radius: 4px;">
+            🚀 Open Frontend Registration
+        </a>
+        <div class="info" style="margin-top: 10px;">
+            <p><strong>Note:</strong> The registration should now work without "registration failed" errors!</p>
+        </div>
+    </div>
+
+    <script>
+        let userRegistrationData = {};
+        let ngoRegistrationData = {};
+
+        function generateUniqueId() {
+            return Date.now();
+        }
+
+        async function testUserRegistration() {
+            const uniqueId = generateUniqueId();
+            userRegistrationData = {
+                username: document.getElementById('userUsername').value || `testuser${uniqueId}`,
+                email: document.getElementById('userEmail').value || `testuser${uniqueId}@example.com`,
+                password: document.getElementById('userPassword').value || 'testpass123',
+                first_name: document.getElementById('userFirstName').value || 'Test User',
+                role: 'User'
+            };
+
+            try {
+                document.getElementById('userResult').innerHTML = '<div class="info">Sending OTP...</div>';
+
+                const response = await fetch('http://localhost:8000/api/auth/register/', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify(userRegistrationData)
+                });
+
+                const result = await response.json();
+
+                if (result.success && result.otp_sent) {
+                    document.getElementById('userResult').innerHTML =
+                        `<div class="success">✅ OTP sent to ${result.email}</div>`;
+                    document.getElementById('userOtpSection').style.display = 'block';
+                } else {
+                    document.getElementById('userResult').innerHTML =
+                        `<div class="error">❌ Failed: ${result.message}</div>`;
+                }
+            } catch (error) {
+                document.getElementById('userResult').innerHTML =
+                    `<div class="error">❌ Network error: ${error.message}</div>`;
+            }
+        }
+
+        async function verifyUserOtp() {
+            const otp = document.getElementById('userOtp').value;
+
+            if (!otp || otp.length !== 6) {
+                document.getElementById('userResult').innerHTML =
+                    '<div class="error">Please enter a valid 6-digit OTP</div>';
+                return;
+            }
+
+            try {
+                const response = await fetch('http://localhost:8000/api/auth/register/', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({
+                        ...userRegistrationData,
+                        otp: otp
+                    })
+                });
+
+                const result = await response.json();
+
+                if (result.success) {
+                    document.getElementById('userResult').innerHTML =
+                        `<div class="success">✅ User registration completed! Welcome ${result.user.username}!</div>`;
+                } else {
+                    document.getElementById('userResult').innerHTML =
+                        `<div class="error">❌ OTP verification failed: ${result.message}</div>`;
+                }
+            } catch (error) {
+                document.getElementById('userResult').innerHTML =
+                    `<div class="error">❌ Network error: ${error.message}</div>`;
+            }
+        }
+
+        async function testNgoRegistration() {
+            const uniqueId = generateUniqueId();
+            ngoRegistrationData = {
+                username: document.getElementById('ngoUsername').value || `testngo${uniqueId}`,
+                email: document.getElementById('ngoEmail').value || `testngo${uniqueId}@example.com`,
+                password: document.getElementById('ngoPassword').value || 'testpass123',
+                first_name: document.getElementById('ngoFirstName').value || 'Test NGO Foundation',
+                role: 'Benificiary',
+                organization_name: document.getElementById('ngoOrgName').value || 'Test NGO Foundation',
+                registration_number: document.getElementById('ngoRegNumber').value || 'NGO/2024/TEST123',
+                website_url: document.getElementById('ngoWebsite').value || 'https://testngo.org'
+            };
+
+            try {
+                document.getElementById('ngoResult').innerHTML = '<div class="info">Sending OTP...</div>';
+
+                const response = await fetch('http://localhost:8000/api/auth/register/', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify(ngoRegistrationData)
+                });
+
+                const result = await response.json();
+
+                if (result.success && result.otp_sent) {
+                    document.getElementById('ngoResult').innerHTML =
+                        `<div class="success">✅ OTP sent to ${result.email}</div>`;
+                    document.getElementById('ngoOtpSection').style.display = 'block';
+                } else {
+                    document.getElementById('ngoResult').innerHTML =
+                        `<div class="error">❌ Failed: ${result.message}</div>`;
+                }
+            } catch (error) {
+                document.getElementById('ngoResult').innerHTML =
+                    `<div class="error">❌ Network error: ${error.message}</div>`;
+            }
+        }
+
+        async function verifyNgoOtp() {
+            const otp = document.getElementById('ngoOtp').value;
+
+            if (!otp || otp.length !== 6) {
+                document.getElementById('ngoResult').innerHTML =
+                    '<div class="error">Please enter a valid 6-digit OTP</div>';
+                return;
+            }
+
+            try {
+                const response = await fetch('http://localhost:8000/api/auth/register/', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({
+                        ...ngoRegistrationData,
+                        otp: otp
+                    })
+                });
+
+                const result = await response.json();
+
+                if (result.success) {
+                    document.getElementById('ngoResult').innerHTML =
+                        `<div class="success">✅ NGO registration completed! Organization: ${ngoRegistrationData.organization_name} (Status: Pending Verification)</div>`;
+                } else {
+                    document.getElementById('ngoResult').innerHTML =
+                        `<div class="error">❌ OTP verification failed: ${result.message}</div>`;
+                }
+            } catch (error) {
+                document.getElementById('ngoResult').innerHTML =
+                    `<div class="error">❌ Network error: ${error.message}</div>`;
+            }
+        }
+
+        // Auto-fill forms with sample data
+        window.onload = function () {
+            const uniqueId = Date.now();
+
+            // Fill user form
+            document.getElementById('userUsername').value = `testuser${uniqueId}`;
+            document.getElementById('userEmail').value = `testuser${uniqueId}@example.com`;
+            document.getElementById('userPassword').value = 'testpass123';
+            document.getElementById('userFirstName').value = 'Test User';
+
+            // Fill NGO form
+            document.getElementById('ngoUsername').value = `testngo${uniqueId}`;
+            document.getElementById('ngoEmail').value = `testngo${uniqueId}@example.com`;
+            document.getElementById('ngoPassword').value = 'testpass123';
+            document.getElementById('ngoFirstName').value = 'Test NGO Foundation';
+            document.getElementById('ngoOrgName').value = 'Test NGO Foundation';
+            document.getElementById('ngoRegNumber').value = 'NGO/2024/TEST123';
+            document.getElementById('ngoWebsite').value = 'https://testngo.org';
+        };
+    </script>
+</body>
+
+</html>

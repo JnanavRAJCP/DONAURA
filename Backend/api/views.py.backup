@@ -1,0 +1,729 @@
+from django.http import JsonResponse
+from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth.models import User
+from django.views.decorators.csrf import csrf_exempt
+from django.db.models import Sum, Count, Q
+from django.utils import timezone
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAuthenticated, AllowAny
+from rest_framework.response import Response
+from rest_framework import status
+from decimal import Decimal
+import json
+import hashlib
+
+from .models import (
+    UserProfile, Campaign, Donation, Receipt, 
+    SocialPost, PostLike, Comment, CommentLike, FAQ
+)
+from .serializers import (
+    UserSerializer, UserRegistrationSerializer, UserLoginSerializer,
+    CampaignSerializer, DonationSerializer, ReceiptSerializer,
+    SocialPostSerializer, CommentSerializer, FAQSerializer
+)
+
+@api_view(['GET'])
+def test_api(request):
+    return JsonResponse({'message': 'API is working!'})
+
+@api_view(['GET'])
+def auth_status(request):
+    """Check if user is authenticated"""
+    if request.user.is_authenticated:
+        user = request.user
+        try:
+            profile = user.profile
+            role = profile.role
+            status = profile.status
+        except UserProfile.DoesNotExist:
+            role = 'User'
+            status = 'active'
+        
+        return JsonResponse({
+            'authenticated': True,
+            'user': {
+                'id': user.id,
+                'username': user.username,
+                'email': user.email,
+                'first_name': user.first_name,
+                'role': role,
+                'profile': {
+                    'role': role,
+                    'status': status
+                }
+            }
+        })
+    
+    # Check for auth token in cookies
+    auth_token = request.COOKIES.get('auth_token')
+    if auth_token:
+        # Simple token verification
+        for user in User.objects.all():
+            expected_token = hashlib.md5(f"{user.id}_{user.username}".encode()).hexdigest()
+            if expected_token == auth_token:
+                try:
+                    profile = user.profile
+                    role = profile.role
+                    status = profile.status
+                except UserProfile.DoesNotExist:
+                    role = 'User'
+                    status = 'active'
+                
+                return JsonResponse({
+                    'authenticated': True,
+                    'user': {
+                        'id': user.id,
+                        'username': user.username,
+                        'email': user.email,
+                        'first_name': user.first_name,
+                        'role': role,
+                        'profile': {
+                            'role': role,
+                            'status': status
+                        }
+                    }
+                })
+    
+    return JsonResponse({'authenticated': False})
+
+@api_view(['POST'])
+@csrf_exempt
+def upload_ngo_documents(request):
+    """Upload NGO verification documents"""
+    try:
+        if request.method != 'POST':
+            return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+        
+        email = request.POST.get('email')
+        if not email:
+            return JsonResponse({'success': False, 'message': 'Email is required'}, status=400)
+        
+        # Get uploaded files
+        uploaded_files = []
+        for key, file in request.FILES.items():
+            if file:
+                # Validate file type (PDF, JPG, PNG, TXT for testing)
+                allowed_types = ['application/pdf', 'image/jpeg', 'image/png', 'image/jpg', 'text/plain']
+                if file.content_type not in allowed_types:
+                    return JsonResponse({
+                        'success': False, 
+                        'message': f'Invalid file type for {file.name}. Only PDF, JPG, PNG, and TXT files are allowed.'
+                    }, status=400)
+                
+                # Validate file size (max 5MB)
+                if file.size > 5 * 1024 * 1024:
+                    return JsonResponse({
+                        'success': False, 
+                        'message': f'File {file.name} is too large. Maximum size is 5MB.'
+                    }, status=400)
+                
+                uploaded_files.append({
+                    'key': key,
+                    'file': file,
+                    'name': file.name,
+                    'size': file.size
+                })
+        
+        if not uploaded_files:
+            return JsonResponse({'success': False, 'message': 'No files uploaded'}, status=400)
+        
+        # Store files temporarily (we'll associate them with user after registration)
+        import os
+        from django.conf import settings
+        
+        temp_dir = os.path.join(settings.MEDIA_ROOT, 'temp_documents', email.replace('@', '_at_'))
+        os.makedirs(temp_dir, exist_ok=True)
+        
+        saved_files = []
+        for file_info in uploaded_files:
+            file_path = os.path.join(temp_dir, file_info['name'])
+            with open(file_path, 'wb+') as destination:
+                for chunk in file_info['file'].chunks():
+                    destination.write(chunk)
+            
+            saved_files.append({
+                'name': file_info['name'],
+                'path': file_path,
+                'size': file_info['size'],
+                'type': file_info['key']
+            })
+        
+        return JsonResponse({
+            'success': True,
+            'message': f'Successfully uploaded {len(saved_files)} documents',
+            'files': saved_files
+        })
+        
+    except Exception as e:
+        return JsonResponse({
+            'success': False,
+            'message': f'Upload failed: {str(e)}'
+        }, status=500)
+
+@api_view(['POST'])
+@csrf_exempt
+def register_user(request):
+    """Register a new user with OTP verification"""
+    try:
+        data = json.loads(request.body)
+        username = data.get('username')
+        email = data.get('email')
+        password = data.get('password')
+        first_name = data.get('first_name', '')
+        role = data.get('role', 'User')
+        otp = data.get('otp')  # OTP for verification
+        
+        # Validate required fields
+        if not username or not email or not password:
+            return JsonResponse({
+                'success': False, 
+                'message': 'Username, email, and password are required'
+            }, status=400)
+        
+        # Check if user already exists
+        if User.objects.filter(username=username).exists():
+            return JsonResponse({
+                'success': False, 
+                'message': 'Username already exists'
+            }, status=400)
+            
+        if User.objects.filter(email=email).exists():
+            return JsonResponse({
+                'success': False, 
+                'message': 'Email already exists'
+            }, status=400)
+        
+        # If OTP is provided, verify it
+        if otp:
+            from .models import EmailOTP
+            try:
+                otp_record = EmailOTP.objects.filter(
+                    email=email,
+                    otp=otp,
+                    purpose='registration',
+                    is_used=False
+                ).latest('created_at')
+                
+                if not otp_record.is_valid():
+                    return JsonResponse({
+                        'success': False,
+                        'message': 'OTP has expired. Please request a new one.'
+                    }, status=400)
+                
+                # Mark OTP as used
+                otp_record.is_used = True
+                otp_record.save()
+                
+            except EmailOTP.DoesNotExist:
+                return JsonResponse({
+                    'success': False,
+                    'message': 'Invalid OTP. Please check and try again.'
+                }, status=400)
+        else:
+            # No OTP provided, send OTP first
+            from .models import EmailOTP
+            from utils.django_email_service import send_otp_email, generate_otp
+            from django.utils import timezone
+            from datetime import timedelta
+            
+            # Send OTP email (this will generate and save OTP automatically)
+            email_result = send_otp_email(email, 'registration')
+            
+            if email_result['success']:
+                return JsonResponse({
+                    'success': True,
+                    'message': 'OTP sent to your email. Please verify to complete registration.',
+                    'otp_sent': True,
+                    'email': email
+                })
+            else:
+                return JsonResponse({
+                    'success': False,
+                    'message': f'Failed to send OTP: {email_result["message"]}'
+                }, status=500)
+        
+        # Create user (only if OTP is verified)
+        user = User.objects.create_user(
+            username=username,
+            email=email,
+            password=password,
+            first_name=first_name
+        )
+        
+        # Create user profile
+        profile_status = 'active'
+        if role == 'Benificiary':
+            profile_status = 'pending'  # NGOs need verification
+        
+        profile = UserProfile.objects.create(
+            user=user,
+            role=role,
+            status=profile_status
+        )
+        
+        # Handle NGO-specific fields and documents
+        if role == 'Benificiary':
+            # Get NGO-specific data
+            organization_name = data.get('organization_name', '')
+            registration_number = data.get('registration_number', '')
+            website_url = data.get('website_url', '')
+            
+            # Update profile with NGO details
+            if organization_name:
+                profile.organization_name = organization_name
+            if registration_number:
+                profile.registration_number = registration_number
+            if website_url:
+                profile.website_url = website_url
+            
+            profile.save()
+            
+            # Move uploaded documents from temp to permanent location
+            import os
+            from django.conf import settings
+            from .models import VerificationDocument
+            
+            temp_dir = os.path.join(settings.MEDIA_ROOT, 'temp_documents', email.replace('@', '_at_'))
+            if os.path.exists(temp_dir):
+                document_count = 0
+                for filename in os.listdir(temp_dir):
+                    temp_path = os.path.join(temp_dir, filename)
+                    if os.path.isfile(temp_path):
+                        # Create permanent document record
+                        doc = VerificationDocument.objects.create(
+                            profile=profile,
+                            document_name=filename,
+                            file_size=os.path.getsize(temp_path)
+                        )
+                        
+                        # Move file to permanent location
+                        permanent_dir = os.path.join(settings.MEDIA_ROOT, 'verification_documents')
+                        os.makedirs(permanent_dir, exist_ok=True)
+                        permanent_path = os.path.join(permanent_dir, f"{doc.id}_{filename}")
+                        
+                        import shutil
+                        shutil.move(temp_path, permanent_path)
+                        
+                        # Update document with permanent path
+                        doc.document_file.name = f"verification_documents/{doc.id}_{filename}"
+                        doc.save()
+                        
+                        document_count += 1
+                
+                # Update profile document count
+                profile.document_count = document_count
+                profile.save()
+                
+                # Clean up temp directory
+                import shutil
+                shutil.rmtree(temp_dir, ignore_errors=True)
+        
+        # Send welcome email
+        from utils.django_email_service import send_welcome_email
+        send_welcome_email(email, first_name or username, role)
+        
+        # Auto-login the user
+        login(request, user)
+        
+        # Generate auth token
+        auth_token = hashlib.md5(f"{user.id}_{user.username}".encode()).hexdigest()
+        
+        response = JsonResponse({
+            'success': True,
+            'message': 'Registration successful! Welcome to DONAURA.',
+            'user': {
+                'id': user.id,
+                'username': user.username,
+                'email': user.email,
+                'first_name': user.first_name,
+                'role': role
+            }
+        })
+        
+        # Set auth token cookie
+        response.set_cookie('auth_token', auth_token, max_age=86400*7)  # 7 days
+        
+        return response
+        
+    except json.JSONDecodeError:
+        return JsonResponse({
+            'success': False, 
+            'message': 'Invalid JSON data'
+        }, status=400)
+    except Exception as e:
+        return JsonResponse({
+            'success': False, 
+            'message': f'Registration failed: {str(e)}'
+        }, status=500)
+
+@api_view(['POST'])
+@csrf_exempt
+def login_user(request):
+    """Login user"""
+    try:
+        data = json.loads(request.body)
+        username_or_email = data.get('username') or data.get('email')
+        password = data.get('password')
+        
+        if not username_or_email or not password:
+            return JsonResponse({
+                'success': False,
+                'message': 'Username/email and password are required'
+            }, status=400)
+        
+        # Try to find user by username or email
+        user = None
+        if '@' in username_or_email:
+            # It's an email
+            try:
+                user_obj = User.objects.get(email=username_or_email)
+                user = authenticate(request, username=user_obj.username, password=password)
+            except User.DoesNotExist:
+                pass
+        else:
+            # It's a username
+            user = authenticate(request, username=username_or_email, password=password)
+        
+        if user is not None:
+            login(request, user)
+            
+            # Get user role
+            try:
+                profile = user.profile
+                role = profile.role
+                status = profile.status
+            except UserProfile.DoesNotExist:
+                # Create profile if it doesn't exist
+                profile = UserProfile.objects.create(
+                    user=user,
+                    role='User',
+                    status='active'
+                )
+                role = 'User'
+                status = 'active'
+            
+            # Generate auth token
+            auth_token = hashlib.md5(f"{user.id}_{user.username}".encode()).hexdigest()
+            
+            response = JsonResponse({
+                'success': True,
+                'message': 'Login successful',
+                'user': {
+                    'id': user.id,
+                    'username': user.username,
+                    'email': user.email,
+                    'first_name': user.first_name,
+                    'role': role,
+                    'profile': {
+                        'role': role,
+                        'status': status
+                    }
+                }
+            })
+            
+            # Set auth token cookie
+            response.set_cookie('auth_token', auth_token, max_age=86400*7)  # 7 days
+            
+            return response
+        else:
+            return JsonResponse({
+                'success': False,
+                'message': 'Invalid credentials'
+            }, status=401)
+            
+    except json.JSONDecodeError:
+        return JsonResponse({
+            'success': False,
+            'message': 'Invalid JSON data'
+        }, status=400)
+    except Exception as e:
+        return JsonResponse({
+            'success': False,
+            'message': f'Login failed: {str(e)}'
+        }, status=500)
+
+@api_view(['POST'])
+@csrf_exempt
+def logout_user(request):
+    """Logout user"""
+    logout(request)
+    response = JsonResponse({
+        'success': True,
+        'message': 'Logout successful'
+    })
+    response.delete_cookie('auth_token')
+    return response
+
+# Campaign Views
+@api_view(['GET'])
+def get_campaigns(request):
+    """Get all campaigns"""
+    campaigns = Campaign.objects.all().order_by('-created_at')
+    serializer = CampaignSerializer(campaigns, many=True)
+    return Response(serializer.data)
+
+@api_view(['GET'])
+def get_campaign(request, campaign_id):
+    """Get single campaign"""
+    try:
+        campaign = Campaign.objects.get(id=campaign_id)
+        serializer = CampaignSerializer(campaign)
+        return Response(serializer.data)
+    except Campaign.DoesNotExist:
+        return Response({'error': 'Campaign not found'}, status=404)
+
+@api_view(['POST'])
+@csrf_exempt
+def create_campaign(request):
+    """Create a new campaign"""
+    if not request.user.is_authenticated:
+        return JsonResponse({'error': 'Authentication required'}, status=401)
+    
+    try:
+        data = json.loads(request.body)
+        
+        campaign = Campaign.objects.create(
+            title=data.get('title'),
+            description=data.get('description'),
+            goal_amount=Decimal(str(data.get('goal_amount', 0))),
+            category=data.get('category', 'Other'),
+            created_by=request.user,
+            status='active'
+        )
+        
+        serializer = CampaignSerializer(campaign)
+        return JsonResponse({
+            'success': True,
+            'campaign': serializer.data
+        })
+        
+    except Exception as e:
+        return JsonResponse({
+            'success': False,
+            'message': f'Failed to create campaign: {str(e)}'
+        }, status=500)
+
+# Donation Views
+@api_view(['POST'])
+@csrf_exempt
+def create_donation(request):
+    """Create a new donation"""
+    try:
+        data = json.loads(request.body)
+        
+        campaign_id = data.get('campaign_id')
+        amount = Decimal(str(data.get('amount')))
+        donor_name = data.get('donor_name', 'Anonymous')
+        donor_email = data.get('donor_email', '')
+        
+        campaign = Campaign.objects.get(id=campaign_id)
+        
+        donation = Donation.objects.create(
+            campaign=campaign,
+            amount=amount,
+            donor_name=donor_name,
+            donor_email=donor_email,
+            payment_status='completed'
+        )
+        
+        # Update campaign raised amount
+        campaign.raised_amount = campaign.donations.filter(payment_status='completed').aggregate(
+            total=Sum('amount')
+        )['total'] or Decimal('0')
+        campaign.save()
+        
+        return JsonResponse({
+            'success': True,
+            'donation_id': donation.id,
+            'message': 'Donation successful'
+        })
+        
+    except Campaign.DoesNotExist:
+        return JsonResponse({
+            'success': False,
+            'message': 'Campaign not found'
+        }, status=404)
+    except Exception as e:
+        return JsonResponse({
+            'success': False,
+            'message': f'Donation failed: {str(e)}'
+        }, status=500)
+
+@api_view(['GET'])
+def get_donations(request):
+    """Get donations for a campaign"""
+    campaign_id = request.GET.get('campaign_id')
+    
+    if campaign_id:
+        donations = Donation.objects.filter(
+            campaign_id=campaign_id,
+            payment_status='completed'
+        ).order_by('-created_at')
+    else:
+        donations = Donation.objects.filter(payment_status='completed').order_by('-created_at')
+    
+    serializer = DonationSerializer(donations, many=True)
+    return Response(serializer.data)
+
+# Dashboard Views
+@api_view(['GET'])
+def dashboard_stats(request):
+    """Get dashboard statistics"""
+    if not request.user.is_authenticated:
+        return JsonResponse({'error': 'Authentication required'}, status=401)
+    
+    try:
+        profile = request.user.profile
+        role = profile.role
+    except UserProfile.DoesNotExist:
+        role = 'User'
+    
+    if role == 'NGO':
+        # NGO dashboard stats
+        user_campaigns = Campaign.objects.filter(created_by=request.user)
+        total_campaigns = user_campaigns.count()
+        total_raised = user_campaigns.aggregate(
+            total=Sum('raised_amount')
+        )['total'] or Decimal('0')
+        
+        recent_donations = Donation.objects.filter(
+            campaign__created_by=request.user,
+            payment_status='completed'
+        ).order_by('-created_at')[:5]
+        
+        return JsonResponse({
+            'role': role,
+            'stats': {
+                'total_campaigns': total_campaigns,
+                'total_raised': float(total_raised),
+                'recent_donations': [
+                    {
+                        'id': d.id,
+                        'amount': float(d.amount),
+                        'donor_name': d.donor_name,
+                        'campaign_title': d.campaign.title,
+                        'created_at': d.created_at.isoformat()
+                    } for d in recent_donations
+                ]
+            }
+        })
+    else:
+        # Regular user dashboard
+        return JsonResponse({
+            'role': role,
+            'stats': {
+                'message': 'Welcome to DONAURA!'
+            }
+        })
+
+# Social Feed Views
+@api_view(['GET'])
+def get_social_posts(request):
+    """Get social feed posts"""
+    posts = SocialPost.objects.all().order_by('-created_at')[:20]
+    serializer = SocialPostSerializer(posts, many=True)
+    return Response(serializer.data)
+
+@api_view(['POST'])
+@csrf_exempt
+def create_social_post(request):
+    """Create a new social post"""
+    if not request.user.is_authenticated:
+        return JsonResponse({'error': 'Authentication required'}, status=401)
+    
+    try:
+        data = json.loads(request.body)
+        
+        post = SocialPost.objects.create(
+            user=request.user,
+            content=data.get('content', ''),
+            post_type=data.get('post_type', 'text')
+        )
+        
+        serializer = SocialPostSerializer(post)
+        return JsonResponse({
+            'success': True,
+            'post': serializer.data
+        })
+        
+    except Exception as e:
+        return JsonResponse({
+            'success': False,
+            'message': f'Failed to create post: {str(e)}'
+        }, status=500)
+
+# FAQ Views
+@api_view(['GET'])
+def get_faqs(request):
+    """Get all FAQs"""
+    faqs = FAQ.objects.filter(is_active=True).order_by('order', 'id')
+    serializer = FAQSerializer(faqs, many=True)
+    return Response(serializer.data)
+
+# Home page stats
+@api_view(['GET'])
+def home_stats(request):
+    """Get statistics for home page"""
+    total_campaigns = Campaign.objects.count()
+    total_raised = Donation.objects.filter(payment_status='completed').aggregate(
+        total=Sum('amount')
+    )['total'] or Decimal('0')
+    total_donors = Donation.objects.filter(payment_status='completed').values('donor_email').distinct().count()
+    
+    recent_campaigns = Campaign.objects.filter(status='active').order_by('-created_at')[:6]
+    
+    return JsonResponse({
+        'success': True,
+        'stats': {
+            'total_campaigns': total_campaigns,
+            'active_campaigns': total_campaigns,  # For now, assume all are active
+            'total_users': total_donors,
+            'total_raised': float(total_raised),
+            'total_donors': total_donors
+        },
+        'recent_campaigns': [
+            {
+                'id': str(c.id),
+                'title': c.title,
+                'description': c.description[:100] + '...' if len(c.description) > 100 else c.description,
+                'goal_amount': float(c.goal_amount),
+                'raised_amount': float(c.raised_amount),
+                'category': c.category,
+                'created_at': c.created_at.isoformat()
+            } for c in recent_campaigns
+        ]
+    })
+# Admin endpoints (simplified placeholders)
+@api_view(['GET'])
+def get_pending_ngos(request):
+    """Get pending NGO verifications (placeholder)"""
+    return JsonResponse({
+        'success': True,
+        'pending_ngos': [],
+        'message': 'No pending NGO verifications'
+    })
+
+@api_view(['GET'])
+def get_verification_stats(request):
+    """Get verification statistics (placeholder)"""
+    return JsonResponse({
+        'success': True,
+        'stats': {
+            'total_ngos': 0,
+            'pending_verifications': 0,
+            'verified_ngos': 0,
+            'rejected_ngos': 0
+        }
+    })
+
+@api_view(['GET'])
+def get_donation_stats(request):
+    """Get donation statistics (placeholder)"""
+    return JsonResponse({
+        'success': True,
+        'stats': {
+            'total_donations': 0,
+            'total_amount': 0,
+            'recent_donations': []
+        }
+    })
